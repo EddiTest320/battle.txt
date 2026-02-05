@@ -1,0 +1,379 @@
+import random
+from typing import List, Tuple, Optional
+
+
+class BoardException(Exception):
+    pass
+
+
+class BoardOutException(BoardException):
+    def __str__(self):
+        return "Выстрел за пределы доски!"
+
+
+class BoardUsedException(BoardException):
+    def __str__(self):
+        return "Вы уже стреляли в эту клетку!"
+
+
+class BoardWrongShipException(BoardException):
+    pass
+
+class Dot:
+    def __init__(self, x: int, y: int):
+        self.x = x
+        self.y = y
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, Dot) and self.x == other.x and self.y == other.y
+
+    def __hash__(self) -> int:
+        return hash((self.x, self.y))
+
+    def __repr__(self) -> str:
+        return f"Dot({self.x}, {self.y})"
+
+class Ship:
+    def __init__(self, length: int, bow: Dot, direction: int):
+        """
+        Инициализация корабля
+
+        Args:
+            length: длина корабля (1-3)
+            bow: точка носа корабля
+            direction: направление (0 - горизонтальное, 1 - вертикальное)
+        """
+        self.length = length
+        self.bow = bow
+        self.direction = direction
+        self.lives = length
+
+    @property
+    def dots(self) -> List[Dot]:
+        """Возвращает список всех точек корабля"""
+        ship_dots = []
+        for i in range(self.length):
+            if self.direction == 0:
+                ship_dots.append(Dot(self.bow.x + i, self.bow.y))
+            else:
+                ship_dots.append(Dot(self.bow.x, self.bow.y + i))
+        return ship_dots
+
+    def shooten(self, shot: Dot) -> bool:
+        return shot in self.dots
+
+class Board:
+
+    def __init__(self, hid: bool = False, size: int = 6):
+        """
+        Инициализация доски
+
+        Args:
+            hid: скрывать корабли или нет
+            size: размер доски
+        """
+        self.size = size
+        self.hid = hid
+
+        self.field = [[0 for _ in range(size)] for _ in range(size)]
+
+        self.ships = []
+        self.busy = []
+        self.shots = []
+        self.live_ships = 0
+
+    def __str__(self) -> str:
+        res = "  | " + " | ".join(str(i + 1) for i in range(self.size)) + " |\n"
+
+        for i, row in enumerate(self.field):
+            res += f"{i + 1} | "
+            for j, cell in enumerate(row):
+                if cell == 0 or (cell == 1 and self.hid):
+                    res += "О | "
+                elif cell == 1:
+                    res += "■ | "
+                elif cell == 2:
+                    res += "T | "
+                elif cell == 3:
+                    res += "X | "
+            res += "\n"
+
+        return res
+
+    def out(self, dot: Dot) -> bool:
+        return not (0 <= dot.x < self.size and 0 <= dot.y < self.size)
+
+    def contour(self, ship: Ship, verb: bool = False):
+        around = [
+            (-1, -1), (-1, 0), (-1, 1),
+            (0, -1), (0, 1),
+            (1, -1), (1, 0), (1, 1)
+        ]
+
+        for dot in ship.dots:
+            for dx, dy in around:
+                cur = Dot(dot.x + dx, dot.y + dy)
+                if not self.out(cur) and cur not in self.busy:
+                    if verb:
+                        self.field[cur.x][cur.y] = 2
+                    self.busy.append(cur)
+
+    def add_ship(self, ship: Ship):
+        for dot in ship.dots:
+            if self.out(dot) or dot in self.busy:
+                raise BoardWrongShipException()
+
+        for dot in ship.dots:
+            self.field[dot.x][dot.y] = 1
+            self.busy.append(dot)
+
+        self.ships.append(ship)
+        self.live_ships += 1
+        self.contour(ship)
+
+    def shot(self, dot: Dot) -> bool:
+        """
+        Выстрел по доске
+
+        Returns:
+            True - если нужно повторить ход (попал в корабль)
+            False - если ход переходит другому игроку
+        """
+        if self.out(dot):
+            raise BoardOutException()
+
+        if dot in self.shots:
+            raise BoardUsedException()
+
+        self.shots.append(dot)
+
+        for ship in self.ships:
+            if dot in ship.dots:
+                ship.lives -= 1
+                self.field[dot.x][dot.y] = 3
+
+                if ship.lives == 0:
+                    self.live_ships -= 1
+                    self.contour(ship, verb=True)
+                    print("Корабль уничтожен!")
+                    return True
+                else:
+                    print("Корабль ранен!")
+                    return True
+
+        self.field[dot.x][dot.y] = 2
+        print("Промах!")
+        return False
+
+class Player:
+    def __init__(self, board: Board, enemy: Board):
+        self.board = board
+        self.enemy = enemy
+
+    def ask(self) -> Dot:
+        raise NotImplementedError()
+
+    def move(self) -> bool:
+        """
+        Совершает ход
+
+        Returns:
+            True - если нужен повторный ход
+            False - если ход переходит другому игроку
+        """
+        while True:
+            try:
+                target = self.ask()
+                repeat_turn = self.enemy.shot(target)
+                return repeat_turn
+            except BoardException as e:
+                print(e)
+
+class AI(Player):
+
+    def __init__(self, board: Board, enemy: Board):
+        super().__init__(board, enemy)
+        self.last_hit = None
+        self.next_targets = []
+
+    def ask(self) -> Dot:
+        if self.next_targets:
+            return self.next_targets.pop()
+
+        available = []
+        for i in range(self.enemy.size):
+            for j in range(self.enemy.size):
+                dot = Dot(i, j)
+                if dot not in self.enemy.shots:
+                    available.append(dot)
+
+        if not available:
+            return Dot(random.randint(0, self.enemy.size - 1),
+                       random.randint(0, self.enemy.size - 1))
+
+        return random.choice(available)
+
+    def move(self) -> bool:
+        result = super().move()
+
+        if result:
+            last_shot = self.enemy.shots[-1]
+            self.last_hit = last_shot
+
+            for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
+                next_dot = Dot(last_shot.x + dx, last_shot.y + dy)
+                if (not self.enemy.out(next_dot) and
+                        next_dot not in self.enemy.shots and
+                        next_dot not in self.next_targets):
+                    self.next_targets.append(next_dot)
+        else:
+            if not self.next_targets:
+                self.last_hit = None
+
+        return result
+
+class User(Player):
+    def ask(self) -> Dot:
+        while True:
+            try:
+                coords = input("Ваш ход (формат: x y): ").split()
+
+                if len(coords) != 2:
+                    print("Введите 2 координаты!")
+                    continue
+
+                x, y = coords
+                x, y = int(x) - 1, int(y) - 1
+
+                return Dot(x, y)
+            except ValueError:
+                print("Введите числа!")
+            except Exception as e:
+                print(f"Ошибка: {e}")
+
+
+class Game:
+
+    def __init__(self, size: int = 6):
+        self.size = size
+        self.ships_layout = [3, 2, 2, 1, 1, 1, 1]  # 1x3, 2x2, 4x1
+
+        player_board = self.random_board()
+        ai_board = self.random_board()
+        ai_board.hid = True
+
+        self.user = User(player_board, ai_board)
+        self.ai = AI(ai_board, player_board)
+
+    def random_board(self) -> Board:
+        board = None
+        attempts = 0
+
+        while board is None:
+            board = self.try_generate_board()
+            attempts += 1
+
+            if attempts > 2000:
+                print("Слишком много попыток генерации доски. Начинаем заново...")
+                board = None
+                attempts = 0
+
+        return board
+
+    def try_generate_board(self) -> Optional[Board]:
+        board = Board(size=self.size)
+
+        ships_to_place = sorted(self.ships_layout, reverse=True)
+
+        for length in ships_to_place:
+            attempts = 0
+            placed = False
+
+            while not placed and attempts < 1000:
+                attempts += 1
+
+                x = random.randint(0, self.size - 1)
+                y = random.randint(0, self.size - 1)
+                direction = random.randint(0, 1)
+
+                ship = Ship(length, Dot(x, y), direction)
+
+                try:
+                    board.add_ship(ship)
+                    placed = True
+                except BoardWrongShipException:
+                    continue
+
+            if not placed:
+                return None
+
+        board.busy = []
+        for ship in board.ships:
+            for dot in ship.dots:
+                board.busy.append(dot)
+            board.contour(ship)
+
+        return board
+
+    def greet(self):
+        """Приветствие и правила игры"""
+        print("=" * 50)
+        print("Добро пожаловать в игру 'Морской бой'!")
+        print("=" * 50)
+        print("\nПравила:")
+        print("1. Размер поля: 6x6")
+        print("2. Корабли:")
+        print("   - 1 корабль на 3 клетки")
+        print("   - 2 корабля на 2 клетки")
+        print("   - 4 корабля на 1 клетку")
+        print("3. Обозначения:")
+        print("   ■ - ваш корабль")
+        print("   О - пустая клетка")
+        print("   T - промах")
+        print("   X - попадание")
+        print("4. Формат ввода: x y (например: 3 4)")
+        print("=" * 50)
+        print()
+
+    def loop(self):
+        turn = 0
+
+        while True:
+            print("\n" + "=" * 50)
+            print("ВАША ДОСКА:")
+            print(self.user.board)
+            print("\nДОСКА ПРОТИВНИКА:")
+            print(self.user.enemy)
+            print("=" * 50)
+
+            if turn == 0:
+                print("\nВаш ход!")
+                repeat = self.user.move()
+                if not repeat:
+                    turn = 1
+            else:
+                print("\nХод противника...")
+                repeat = self.ai.move()
+                if not repeat:
+                    turn = 0
+
+            if self.ai.board.live_ships == 0:
+                print("\n" + "=" * 50)
+                print("ПОЗДРАВЛЯЕМ! ВЫ ВЫИГРАЛИ!")
+                print("=" * 50)
+                break
+
+            if self.user.board.live_ships == 0:
+                print("\n" + "=" * 50)
+                print("ВЫ ПРОИГРАЛИ! ПОПРОБУЙТЕ ЕЩЕ РАЗ!")
+                print("=" * 50)
+                break
+
+    def start(self):
+        self.greet()
+        self.loop()
+
+
+if __name__ == "__main__":
+    game = Game()
+    game.start()
